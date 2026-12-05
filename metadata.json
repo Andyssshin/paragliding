@@ -1,0 +1,6 @@
+{
+  "name": "AeroEarth Paraglider",
+  "description": "Three.js & Google Earth Photorealistic 3D Paragliding Simulator controlled with keyboard arrow keys.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
