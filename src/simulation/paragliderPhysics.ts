@@ -2,13 +2,12 @@ import * as THREE from 'three';
 import {
   ControlInputs,
   FlightTelemetry,
+  GliderSpec,
   LaunchSite,
   ThermalColumn,
 } from '../types/flight';
 import { localEnuToGeodetic } from '../data/launchSites';
-
-export const TRIM_AIRSPEED_KMH = 28;
-export const TRIM_AIRSPEED_MS = TRIM_AIRSPEED_KMH / 3.6; // ~7.778 m/s
+import { DEFAULT_GLIDER } from '../data/gliders';
 
 export interface ParagliderState {
   position: THREE.Vector3; // local Three.js ENU (+X West, +Y Up, +Z North)
@@ -17,6 +16,7 @@ export interface ParagliderState {
   pitchRad: number; // + = nose up
   airspeedMs: number;
   verticalSpeedMs: number;
+  polarSinkMs: number; // Negative value representing pure glider sink rate (m/s)
   leftBrake: number; // 0..1
   rightBrake: number; // 0..1
   speedBar: number; // 0..1
@@ -33,15 +33,21 @@ export interface ParagliderState {
   groundY: number;
 }
 
-export function createInitialParagliderState(site: LaunchSite): ParagliderState {
+export function createInitialParagliderState(
+  site: LaunchSite,
+  glider: GliderSpec = DEFAULT_GLIDER
+): ParagliderState {
   const headingRad = THREE.MathUtils.degToRad(site.headingDeg);
+  const trimAirspeedMs = glider.trimSpeedKmh / 3.6;
+  const trimSinkMs = -(trimAirspeedMs / Math.max(4, glider.glideRatio));
   return {
     position: new THREE.Vector3(0, 0, 0),
     headingRad,
     bankRad: 0,
     pitchRad: 0,
-    airspeedMs: TRIM_AIRSPEED_MS,
-    verticalSpeedMs: -0.9,
+    airspeedMs: trimAirspeedMs,
+    verticalSpeedMs: trimSinkMs,
+    polarSinkMs: trimSinkMs,
     leftBrake: 0,
     rightBrake: 0,
     speedBar: 0,
@@ -64,14 +70,15 @@ export function generateThermalsForSite(site: LaunchSite): ThermalColumn[] {
   const valleyDrop = site.launchAltitude - site.groundAltitude;
   const columns: ThermalColumn[] = [];
 
-  // Place first thermal right along the initial glide path (~210m out) so pilots can soar quickly
+  // Offset initial thermals slightly left/right of the launch path so hands-off flight
+  // cleanly glides downward at polar sink rate while pilots can steer into visible thermals to climb.
   const offsets = [
-    { dist: 210, angleOffset: 0.03, radius: 130, strength: 3.1 },
-    { dist: 560, angleOffset: -0.2, radius: 155, strength: 3.4 },
-    { dist: 1020, angleOffset: 0.16, radius: 180, strength: 3.7 },
-    { dist: 1580, angleOffset: -0.14, radius: 200, strength: 3.5 },
-    { dist: 2250, angleOffset: 0.22, radius: 215, strength: 3.9 },
-    { dist: 3050, angleOffset: -0.06, radius: 225, strength: 3.3 },
+    { dist: 330, angleOffset: 0.25, radius: 135, strength: 3.1 },
+    { dist: 510, angleOffset: -0.26, radius: 145, strength: 3.4 },
+    { dist: 960, angleOffset: 0.14, radius: 170, strength: 3.7 },
+    { dist: 1520, angleOffset: -0.18, radius: 190, strength: 3.6 },
+    { dist: 2180, angleOffset: 0.22, radius: 205, strength: 3.9 },
+    { dist: 2980, angleOffset: -0.08, radius: 220, strength: 3.4 },
   ];
 
   offsets.forEach((o, idx) => {
@@ -84,7 +91,7 @@ export function generateThermalsForSite(site: LaunchSite): ThermalColumn[] {
       z,
       radius: o.radius,
       baseY: -valleyDrop - 120,
-      topY: 1150,
+      topY: 1200,
       strengthMs: o.strength,
     });
   });
@@ -93,7 +100,7 @@ export function generateThermalsForSite(site: LaunchSite): ThermalColumn[] {
 }
 
 /**
- * Computes instantaneous ambient wind velocity (ENU m/s) with realistic slow gusts and direction shifts.
+ * Computes instantaneous ambient wind velocity (ENU m/s) with slow gusts and direction shifts.
  */
 export function computeAmbientWind(
   site: LaunchSite,
@@ -101,8 +108,8 @@ export function computeAmbientWind(
 ): { wx: number; wz: number; speedMs: number; dirDeg: number } {
   const gustSpeed =
     site.windSpeedMs +
-    Math.sin(elapsedSec * 0.22) * 0.9 +
-    Math.cos(elapsedSec * 0.57) * 0.45;
+    Math.sin(elapsedSec * 0.22) * 0.8 +
+    Math.cos(elapsedSec * 0.57) * 0.4;
   const speedMs = Math.max(0.8, gustSpeed);
   const dirShiftDeg = Math.sin(elapsedSec * 0.14) * 12;
   const dirDeg = (site.windDirDeg + dirShiftDeg + 360) % 360;
@@ -116,12 +123,15 @@ export function computeAmbientWind(
 }
 
 /**
- * Steps paraglider aerodynamics with 28 km/h trim airspeed, live wind, ridge lift, and thermal circling ("thermalling").
+ * Steps paraglider polar aerodynamics using the selected glider's trim/max/min airspeed
+ * and glide ratio (L/D), combined with terrain-hugging ridge lift, thermal updrafts,
+ * and valley/lee sink so the aircraft both descends and climbs realistically.
  */
 export function stepParagliderPhysics(
   state: ParagliderState,
   inputs: ControlInputs,
   site: LaunchSite,
+  glider: GliderSpec,
   thermals: ThermalColumn[],
   elapsedSec: number,
   dt: number,
@@ -140,6 +150,7 @@ export function stepParagliderPhysics(
   if (state.landed) {
     state.airspeedMs = THREE.MathUtils.damp(state.airspeedMs, 0, 4, safeDt);
     state.verticalSpeedMs = 0;
+    state.polarSinkMs = 0;
     state.bankRad = THREE.MathUtils.damp(state.bankRad, 0, 5, safeDt);
     state.pitchRad = THREE.MathUtils.damp(state.pitchRad, 0, 5, safeDt);
     state.thermalling = false;
@@ -151,53 +162,48 @@ export function stepParagliderPhysics(
 
   state.flightTimeSec += safeDt;
 
-  // 1. Dynamic Ridge Lift (릿지 상승풍): wind forced upward along mountain slope
+  // 1. Terrain-Hugging Ridge Lift (릿지 상승풍):
+  // Only forms near the slope (AGL < ~95m) where ambient wind pushes air upward along a ridge face.
   const agl = Math.max(0, state.position.y - state.groundY);
   const aglLiftBand =
-    THREE.MathUtils.smoothstep(agl, 3, 24) * Math.exp(-Math.max(0, agl - 40) / 180);
+    THREE.MathUtils.smoothstep(agl, 4, 22) * (1 - THREE.MathUtils.smoothstep(agl, 42, 96));
 
   let measuredSlopeLift = 0;
-  if (terrainSlopeAlongWind !== null && terrainSlopeAlongWind > 0.02) {
+  if (terrainSlopeAlongWind !== null && terrainSlopeAlongWind > 0.05) {
     measuredSlopeLift =
-      wind.speedMs * Math.min(0.85, terrainSlopeAlongWind) * aglLiftBand * 1.15;
+      wind.speedMs * Math.min(0.8, terrainSlopeAlongWind) * aglLiftBand * 1.15;
   }
 
-  // Launch ridge soaring band along takeoff ridge face (ensures ridge lift works across all 3D terrain engines)
+  // Launch ridge edge soaring band (tightly bound to low AGL near the takeoff ridge crest)
   const launchRad = THREE.MathUtils.degToRad(site.headingDeg);
   const launchFx = -Math.sin(launchRad);
   const launchFz = Math.cos(launchRad);
   const forwardFromCrest = state.position.x * launchFx + state.position.z * launchFz;
   const lateralAlongRidge = Math.abs(-state.position.x * launchFz + state.position.z * launchFx);
 
-  // Positive when wind blows from valley up onto the ridge face
   const windIntoRidge = -(wind.wx * launchFx + wind.wz * launchFz);
-  const ridgeFaceProx =
-    forwardFromCrest > -95 && forwardFromCrest < 360
-      ? 1 - Math.abs(forwardFromCrest - 85) / 275
+  const windAlignment = Math.max(0, windIntoRidge / Math.max(0.5, wind.speedMs));
+  const ridgeCrestProx =
+    forwardFromCrest > -35 && forwardFromCrest < 135
+      ? 1 - Math.abs(forwardFromCrest - 40) / 95
       : 0;
-  const ridgeWidthFade = THREE.MathUtils.clamp(1 - lateralAlongRidge / 1900, 0.25, 1);
-  const ridgeAltBand =
-    state.position.y > -240 && state.position.y < 280
-      ? Math.max(0, 1 - Math.max(0, state.position.y - 60) / 220)
-      : 0;
+  const ridgeWidthFade = THREE.MathUtils.clamp(1 - lateralAlongRidge / 1200, 0, 1);
 
-  const ridgeFaceLift =
-    Math.max(0, ridgeFaceProx) *
+  const ridgeCrestLift =
+    Math.max(0, ridgeCrestProx) *
     ridgeWidthFade *
-    ridgeAltBand *
-    Math.max(0.25, windIntoRidge / Math.max(0.5, wind.speedMs)) *
+    aglLiftBand *
+    windAlignment *
     wind.speedMs *
     0.58;
 
-  const ridgeWave = 0.88 + Math.sin(elapsedSec * 0.45 + state.position.x * 0.008) * 0.14;
-  const ridgeLift = Math.min(
-    3.2,
-    Math.max(measuredSlopeLift, ridgeFaceLift) * ridgeWave
-  );
+  const ridgeWave = 0.9 + Math.sin(elapsedSec * 0.45 + state.position.x * 0.008) * 0.1;
+  const ridgeLift = Math.min(2.8, Math.max(measuredSlopeLift, ridgeCrestLift) * ridgeWave);
   state.ridgeLiftMs = ridgeLift;
 
-  // 2. Thermal Updraft Columns (써멀 상승기류)
+  // 2. Thermal Updraft Columns + Outer Sink Halo (써멀 상승기류 및 주변 하강기류)
   let thermalLift = 0;
+  let outerThermalSink = 0;
   let insideThermal = false;
   let strongestThermal: ThermalColumn | null = null;
   let strongestLift = 0;
@@ -208,6 +214,7 @@ export function stepParagliderPhysics(
       const dx = state.position.x - t.x;
       const dz = state.position.z - t.z;
       const distSq = dx * dx + dz * dz;
+      const outerRadius = t.radius * 1.45;
       if (distSq < t.radius * t.radius) {
         const factor = 1 - Math.sqrt(distSq) / t.radius;
         const lift = t.strengthMs * Math.pow(factor, 0.65);
@@ -217,6 +224,11 @@ export function stepParagliderPhysics(
           strongestLift = lift;
           strongestThermal = t;
         }
+      } else if (distSq < outerRadius * outerRadius) {
+        // Subtle descending air surrounding a thermal core
+        const dist = Math.sqrt(distSq);
+        const haloT = 1 - Math.abs(dist - t.radius * 1.22) / (t.radius * 0.23);
+        outerThermalSink = Math.max(outerThermalSink, Math.max(0, haloT) * 0.28);
       }
     }
   }
@@ -228,8 +240,7 @@ export function stepParagliderPhysics(
   const isThermalling = insideThermal && steeringHeld && !inputs.accelerate;
   state.thermalling = isThermalling;
 
-  // Map keyboard arrow controls to physical riser/brake inputs:
-  // ArrowDown = dual brakes, ArrowLeft/Right = turn / thermalling circle, ArrowUp = speed bar
+  // 3. Map Keyboard / Touch Controls to Brakes & Speed-Bar
   const dualBrake = inputs.brake ? 0.85 : 0;
   const turnBrakeInput = isThermalling ? 0.68 : 0.82;
   const targetLeftBrake = THREE.MathUtils.clamp(
@@ -252,11 +263,21 @@ export function stepParagliderPhysics(
   const avgBrake = (state.leftBrake + state.rightBrake) * 0.5;
   const turnDiff = state.rightBrake - state.leftBrake; // > 0 means turning right
 
-  // Airspeed target: Trim = 28 km/h (7.78 m/s), Speed bar = ~46 km/h (12.8 m/s), Full brake = ~19 km/h (5.2 m/s)
-  const targetAirspeed = isThermalling
-    ? TRIM_AIRSPEED_MS * 0.94 // ~26 km/h optimal flat-turn thermalling speed
-    : TRIM_AIRSPEED_MS + state.speedBar * 5.0 - avgBrake * 2.6;
-  state.airspeedMs = THREE.MathUtils.damp(state.airspeedMs, targetAirspeed, 3.0, safeDt);
+  // 4. Glider-Specific Airspeed & Polar Sink Rate (driven by trim/max/min speed & L/D)
+  const trimMs = glider.trimSpeedKmh / 3.6;
+  const maxMs = glider.maxSpeedKmh / 3.6;
+  const minMs = glider.minSpeedKmh / 3.6;
+
+  let targetAirspeed = trimMs;
+  if (isThermalling) {
+    targetAirspeed = THREE.MathUtils.lerp(trimMs, minMs, 0.28);
+  } else if (state.speedBar > 0.01) {
+    targetAirspeed = THREE.MathUtils.lerp(trimMs, maxMs, state.speedBar);
+  } else if (avgBrake > 0.01) {
+    targetAirspeed = THREE.MathUtils.lerp(trimMs, minMs, avgBrake);
+  }
+
+  state.airspeedMs = THREE.MathUtils.damp(state.airspeedMs, targetAirspeed, 3.2, safeDt);
 
   // Coordinated bank & yaw rate
   const maxBankDeg = isThermalling ? 28 : 35;
@@ -269,35 +290,45 @@ export function stepParagliderPhysics(
     safeDt
   );
 
-  // Yaw rate: smooth 360-degree circling when thermalling (~11-12s per full circle)
   const yawFactor = isThermalling ? 1.12 : 0.92;
   const turnRate = Math.sin(state.bankRad) * yawFactor;
   state.headingRad = (state.headingRad + turnRate * safeDt + Math.PI * 2) % (Math.PI * 2);
 
-  // Pitch: speed bar pitches nose down, brakes pitch nose up
+  // Pitch angle: speedbar pitches nose down, brakes pitch nose up
   const targetPitch =
-    avgBrake * THREE.MathUtils.degToRad(10) -
+    avgBrake * THREE.MathUtils.degToRad(9.5) -
     state.speedBar * THREE.MathUtils.degToRad(8.5);
   state.pitchRad = THREE.MathUtils.damp(state.pitchRad, targetPitch, 5.0, safeDt);
 
-  // Polar sink rate curve (m/s, negative = descending)
-  let baseSink = -0.95;
-  if (state.speedBar > 0.02) {
-    baseSink -= state.speedBar * state.speedBar * 1.05;
-  } else if (avgBrake > 0.02) {
-    const minSinkBonus = Math.sin(Math.min(avgBrake, 0.5) * Math.PI) * 0.16;
-    const deepStallPenalty = Math.max(0, avgBrake - 0.62) * 1.45;
-    baseSink = baseSink + minSinkBonus - deepStallPenalty;
+  // Compute instantaneous polar glide ratio L/D along the wing's real polar curve
+  let polarLD = glider.glideRatio;
+  if (state.speedBar > 0.01) {
+    // Higher EN-C/EN-D wings retain flatter L/D on bar via barGlideRetention
+    const barLoss = (1 - glider.barGlideRetention) * state.speedBar * state.speedBar;
+    polarLD = glider.glideRatio * (1 - barLoss);
+  } else if (avgBrake > 0.01) {
+    // Light brake (~0.3) approaches minimum sink; deep brake (>0.55) increases profile drag & sink
+    const lightBrakeEfficiency = Math.sin(Math.min(avgBrake, 0.45) * (Math.PI / 0.45)) * 0.06;
+    const deepBrakeDrag = Math.max(0, avgBrake - 0.5) * 0.72;
+    polarLD = glider.glideRatio * Math.max(0.42, 1 + lightBrakeEfficiency - deepBrakeDrag);
   }
 
-  // Thermalling uses efficient flat turns with reduced sink penalty and core climb bonus
-  const bankPenaltyGain = isThermalling ? 0.65 : 1.35;
+  // Pure polar sink rate = -(Airspeed / Effective L/D)
+  const basePolarSink = -(state.airspeedMs / Math.max(3.5, polarLD));
+
+  // Banking increases wing loading (1 / cos(phi)) and sink rate
+  const bankPenaltyGain = isThermalling ? 0.55 : 1.3;
   const bankSinkPenalty = (1 / Math.max(0.65, Math.cos(state.bankRad)) - 1) * bankPenaltyGain;
-  const thermallingEfficiencyBonus = isThermalling ? 0.55 : 0;
-  const gliderSink = baseSink - bankSinkPenalty;
+  const gliderSink = basePolarSink - bankSinkPenalty;
+  state.polarSinkMs = gliderSink;
+
+  // Ambient air vertical motion: subtle valley/lee-side wave sink outside lift cores
+  const ambientAirWave = Math.sin(elapsedSec * 0.35 + state.position.z * 0.004) * 0.12;
+  const thermallingCoreBonus = isThermalling ? 0.45 : 0;
 
   const targetVerticalSpeed =
-    gliderSink + thermalLift + ridgeLift + thermallingEfficiencyBonus;
+    gliderSink + thermalLift + ridgeLift + thermallingCoreBonus - outerThermalSink + ambientAirWave;
+
   state.verticalSpeedMs = THREE.MathUtils.damp(
     state.verticalSpeedMs,
     targetVerticalSpeed,
@@ -312,14 +343,13 @@ export function stepParagliderPhysics(
   let vx = fx * state.airspeedMs + wind.wx;
   let vz = fz * state.airspeedMs + wind.wz;
 
-  // When actively circling inside a thermal, gently stabilize orbit toward the thermal core
-  // so wind drift does not push the pilot out while holding Left/Right
+  // When actively circling inside a thermal, stabilize orbit around thermal core
   if (isThermalling && strongestThermal) {
     const toCoreX = strongestThermal.x - state.position.x;
     const toCoreZ = strongestThermal.z - state.position.z;
     const dist = Math.hypot(toCoreX, toCoreZ);
-    if (dist > 26) {
-      const pullStrength = Math.min(3.4, (dist - 26) * 0.06);
+    if (dist > 28) {
+      const pullStrength = Math.min(3.4, (dist - 28) * 0.06);
       vx += (toCoreX / dist) * pullStrength - wind.wx * 0.55;
       vz += (toCoreZ / dist) * pullStrength - wind.wz * 0.55;
     } else {
@@ -341,6 +371,7 @@ export function stepParagliderPhysics(
     state.position.y = state.groundY + clearance;
     state.landed = true;
     state.verticalSpeedMs = 0;
+    state.polarSinkMs = 0;
     state.thermalling = false;
   }
 
@@ -381,6 +412,7 @@ export function buildTelemetrySnapshot(
     varioMs: state.verticalSpeedMs,
     headingDeg: (THREE.MathUtils.radToDeg(state.headingRad) + 360) % 360,
     glideRatio: Math.min(99.9, glideRatio),
+    polarSinkMs: state.polarSinkMs,
     brakeAmount: (state.leftBrake + state.rightBrake) * 0.5,
     speedBarAmount: state.speedBar,
     bankDeg: THREE.MathUtils.radToDeg(state.bankRad),

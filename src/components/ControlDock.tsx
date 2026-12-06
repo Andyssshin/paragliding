@@ -9,6 +9,7 @@ import {
   Compass,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Square,
   Volume2,
   VolumeX,
@@ -30,6 +31,7 @@ interface ControlDockProps {
   selectedSite: LaunchSite;
   onSelectSite: (site: LaunchSite) => void;
   onOpenSearch: () => void;
+  onOpenSetup: () => void;
   cameraMode: CameraMode;
   onChangeCameraMode: (mode: CameraMode) => void;
   engine: TerrainEngine;
@@ -51,6 +53,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   selectedSite,
   onSelectSite,
   onOpenSearch,
+  onOpenSetup,
   cameraMode,
   onChangeCameraMode,
   engine,
@@ -218,6 +221,17 @@ export const ControlDock: React.FC<ControlDockProps> = ({
               <span className="hidden sm:inline">지구 검색</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenSetup}
+            title="브랜드별 글라이더 및 활공장 변경"
+            className="px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-slate-900 border border-white/10 hover:border-amber-400/50 text-[11px] sm:text-xs font-medium text-slate-200 hover:text-white flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+            <span className="sm:hidden">기체</span>
+            <span className="hidden sm:inline">기체·장소</span>
+          </button>
         </div>
 
         {/* Zone 3: Camera, Engine, Audio, Abort & Relaunch */}

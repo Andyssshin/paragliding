@@ -4,10 +4,17 @@ import { Activity, X } from 'lucide-react';
 import {
   LAUNCH_SITES,
 } from './data/launchSites';
+import { DEFAULT_GLIDER } from './data/gliders';
+import {
+  computeSolarAtmosphere,
+  formatMinutesToHHMM,
+  parseTimeStringToMinutes,
+} from './simulation/solarPosition';
 import {
   CameraMode,
   ControlInputs,
   FlightTelemetry,
+  GliderSpec,
   LaunchSite,
   TerrainEngine,
 } from './types/flight';
@@ -19,6 +26,7 @@ import { ParagliderViewport } from './components/ParagliderViewport';
 import { ControlDock } from './components/ControlDock';
 import { PlaceSearchModal } from './components/PlaceSearchModal';
 import { AltimeterVarioWidget } from './components/AltimeterVarioWidget';
+import { PreFlightModal } from './components/PreFlightModal';
 
 const API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
 
@@ -38,7 +46,11 @@ export default function App() {
   const hasMapsApiKey = API_KEY.trim().length > 0;
 
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [selectedGlider, setSelectedGlider] = useState<GliderSpec>(DEFAULT_GLIDER);
   const [selectedSite, setSelectedSite] = useState<LaunchSite>(LAUNCH_SITES[0]);
+  const [flightTimeStr, setFlightTimeStr] = useState<string>('15:30');
+  const [flightStarted, setFlightStarted] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(true);
   const [engine, setEngine] = useState<TerrainEngine>(
     hasMapsApiKey ? 'tiles3d' : 'procedural'
   );
@@ -79,14 +91,18 @@ export default function App() {
     rollDeg: 0,
   });
 
+  const initialPolarSink =
+    -(DEFAULT_GLIDER.trimSpeedKmh / 3.6) / DEFAULT_GLIDER.glideRatio;
+
   const [telemetry, setTelemetry] = useState<FlightTelemetry>({
-    airspeedKmh: 28.0,
-    groundSpeedKmh: 28.0,
+    airspeedKmh: DEFAULT_GLIDER.trimSpeedKmh,
+    groundSpeedKmh: DEFAULT_GLIDER.trimSpeedKmh,
     altitudeMsl: LAUNCH_SITES[0].launchAltitude,
     altitudeAgl: LAUNCH_SITES[0].launchAltitude - LAUNCH_SITES[0].groundAltitude,
-    varioMs: -1.0,
+    varioMs: initialPolarSink,
     headingDeg: LAUNCH_SITES[0].headingDeg,
-    glideRatio: 8.2,
+    glideRatio: DEFAULT_GLIDER.glideRatio,
+    polarSinkMs: initialPolarSink,
     brakeAmount: 0,
     speedBarAmount: 0,
     bankDeg: 0,
@@ -127,6 +143,9 @@ export default function App() {
   // Keyboard arrow controls + quick flight hotkeys
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!flightStarted || setupOpen || searchOpen) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -207,25 +226,54 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [updateInputState]);
+  }, [updateInputState, flightStarted, setupOpen, searchOpen]);
 
-  const handleSelectSite = useCallback((site: LaunchSite) => {
-    setSelectedSite(site);
+  const handleSelectSite = useCallback(
+    (site: LaunchSite) => {
+      setSelectedSite(site);
+      setFlightAborted(false);
+      if (flightStarted && !setupOpen) {
+        setRelaunchNonce((n) => n + 1);
+      }
+      map3dCameraStateRef.current = {
+        lat: site.lat,
+        lon: site.lon,
+        altitude: site.launchAltitude,
+        headingDeg: site.headingDeg,
+        tiltDeg: 74,
+        rangeM: 18,
+        rollDeg: 0,
+      };
+    },
+    [flightStarted, setupOpen]
+  );
+
+  const handleStartFlight = useCallback(() => {
+    controlsRef.current = {
+      left: false,
+      right: false,
+      brake: false,
+      accelerate: false,
+    };
+    setActiveInputs({ ...controlsRef.current });
     setFlightAborted(false);
+    setFlightStarted(true);
+    setSetupOpen(false);
     setRelaunchNonce((n) => n + 1);
     map3dCameraStateRef.current = {
-      lat: site.lat,
-      lon: site.lon,
-      altitude: site.launchAltitude,
-      headingDeg: site.headingDeg,
+      lat: selectedSite.lat,
+      lon: selectedSite.lon,
+      altitude: selectedSite.launchAltitude,
+      headingDeg: selectedSite.headingDeg,
       tiltDeg: 74,
       rangeM: 18,
       rollDeg: 0,
     };
-  }, []);
+  }, [selectedSite]);
 
   const handleRelaunch = useCallback(() => {
     setFlightAborted(false);
+    setFlightStarted(true);
     setRelaunchNonce((n) => n + 1);
   }, []);
 
@@ -321,6 +369,9 @@ export default function App() {
       {/* Primary Three.js WebGL Viewport (Paraglider + Google 3D Tiles / Satellite DEM) */}
       <ParagliderViewport
         site={selectedSite}
+        glider={selectedGlider}
+        flightStarted={flightStarted}
+        flightTimeMinutes={parseTimeStringToMinutes(flightTimeStr)}
         engine={engine}
         cameraMode={cameraMode}
         audioEnabled={audioEnabled}
@@ -334,123 +385,145 @@ export default function App() {
         onTilesReadyChange={setTilesReady}
       />
 
-      {/* Top-Left Minimal Brand & Active Launch Metadata */}
-      <header className="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 pointer-events-none max-w-[38vw] sm:max-w-[44vw]">
-        <div className="px-2.5 py-1.5 sm:px-4 sm:py-2.5 rounded-xl bg-slate-950/85 border border-white/10 shadow-lg">
-          <div className="font-display text-xs sm:text-base font-bold tracking-tight text-white leading-tight">
-            AeroEarth
-          </div>
-          <div className="flex items-center gap-1.5 text-[10px] sm:text-xs text-slate-300 mt-0.5 truncate">
-            <span className="truncate">{selectedSite.name}</span>
-            <span aria-hidden="true" className="text-slate-500 hidden sm:inline">
-              ·
-            </span>
-            <span className="text-slate-400 truncate hidden sm:inline">
-              {selectedSite.region}
-            </span>
-          </div>
-        </div>
-      </header>
-
-      {/* Left Cockpit Altimeter & Variometer Instrument (Closable) */}
-      <AltimeterVarioWidget
-        telemetry={telemetry}
-        audioEnabled={audioEnabled}
-        onToggleAudio={() => setAudioEnabled((a) => !a)}
-        collapsed={!altimeterOpen}
-        onToggleCollapse={() => setAltimeterOpen((o) => !o)}
-      />
-
-      {/* Top-Right Compact Flight Telemetry Strip (Closable) */}
-      <aside
-        aria-label="비행 계기판"
-        className="fixed top-2.5 right-2.5 sm:top-4 sm:right-4 z-20 pointer-events-none"
-      >
-        {telemetryOpen ? (
-          <div className="pointer-events-auto px-2.5 py-1.5 sm:px-4 sm:py-2.5 rounded-xl bg-slate-950/85 border border-white/10 shadow-lg flex items-center gap-2 sm:gap-5">
-            <div>
-              <div className="text-[9px] sm:text-[11px] text-slate-400">속도</div>
-              <div className="font-mono-tabular text-xs sm:text-base font-semibold text-white">
-                {telemetry.airspeedKmh.toFixed(0)}
-                <span className="text-[9px] sm:text-[11px] text-slate-400 ml-0.5 sm:ml-1">km/h</span>
+      {/* In-Flight Cockpit HUD Overlays */}
+      {flightStarted && (
+        <>
+          {/* Top-Left Minimal Brand & Active Glider + Launch Metadata */}
+          <header className="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 pointer-events-none max-w-[38vw] sm:max-w-[44vw]">
+            <div className="px-2.5 py-1.5 sm:px-4 sm:py-2.5 rounded-xl bg-slate-950/85 border border-white/10 shadow-lg">
+              <div className="font-display text-xs sm:text-base font-bold tracking-tight text-white leading-tight truncate">
+                {selectedGlider.brand} {selectedGlider.model}
+                <span className="hidden sm:inline text-xs font-medium text-sky-300 ml-1.5">
+                  {selectedGlider.enRating} · {selectedGlider.glideRatio.toFixed(1)}:1
+                </span>
               </div>
-            </div>
-
-            <div className="h-5 sm:h-7 w-px bg-white/10" />
-
-            <div>
-              <div className="text-[9px] sm:text-[11px] text-slate-400">
-                고도<span className="hidden sm:inline"> (AGL)</span>
-              </div>
-              <div className="font-mono-tabular text-xs sm:text-base font-semibold text-white">
-                {Math.round(telemetry.altitudeMsl)}
-                <span className="text-[9px] sm:text-[11px] text-slate-400 ml-0.5 sm:ml-1">
-                  m<span className="hidden sm:inline"> ({Math.round(telemetry.altitudeAgl)}m)</span>
+              <div className="flex items-center gap-1.5 text-[10px] sm:text-xs text-slate-300 mt-0.5 truncate">
+                <span className="truncate">{selectedSite.name}</span>
+                <span aria-hidden="true" className="text-slate-500">
+                  ·
+                </span>
+                <span className="font-mono-tabular text-amber-300 shrink-0">
+                  {formatMinutesToHHMM(
+                    parseTimeStringToMinutes(flightTimeStr) + telemetry.flightTimeSec / 60
+                  )}
+                </span>
+                <span aria-hidden="true" className="text-slate-500 hidden md:inline">
+                  ·
+                </span>
+                <span className="text-slate-400 truncate hidden md:inline">
+                  태양 {(() => {
+                    const s = computeSolarAtmosphere(
+                      selectedSite.lat,
+                      parseTimeStringToMinutes(flightTimeStr) + telemetry.flightTimeSec / 60
+                    );
+                    return `${Math.round(s.azimuthDeg)}° ${s.compassKo}`;
+                  })()}
                 </span>
               </div>
             </div>
+          </header>
 
-            <div className="h-5 sm:h-7 w-px bg-white/10" />
+          {/* Left Cockpit Altimeter & Variometer Instrument (Closable) */}
+          <AltimeterVarioWidget
+            telemetry={telemetry}
+            audioEnabled={audioEnabled}
+            onToggleAudio={() => setAudioEnabled((a) => !a)}
+            collapsed={!altimeterOpen}
+            onToggleCollapse={() => setAltimeterOpen((o) => !o)}
+          />
 
-            <div>
-              <div className="text-[9px] sm:text-[11px] text-slate-400">
-                승강<span className="hidden sm:inline">률</span>
-              </div>
-              <div className={`font-mono-tabular text-xs sm:text-base font-semibold ${varioColor}`}>
-                {telemetry.varioMs >= 0 ? '+' : ''}
-                {telemetry.varioMs.toFixed(1)}
-                <span className="text-[9px] sm:text-[11px] text-slate-400 ml-0.5 sm:ml-1">m/s</span>
-              </div>
-            </div>
-
-            <div className="hidden lg:block h-7 w-px bg-white/10" />
-
-            <div className="hidden lg:block">
-              <div className="text-[11px] text-slate-400">바람</div>
-              <div className="font-mono-tabular text-sm font-semibold text-slate-100">
-                {telemetry.windSpeedMs.toFixed(1)}
-                <span className="text-[11px] text-slate-400 ml-1">
-                  m/s {formatCompassDir(telemetry.windDirDeg)}
-                </span>
-              </div>
-            </div>
-
-            <div className="hidden md:block h-7 w-px bg-white/10" />
-
-            <div className="hidden md:block">
-              <div className="text-[11px] text-slate-400">방위 · 비행 상태</div>
-              <div className="font-mono-tabular text-sm font-medium text-sky-300">
-                {formatHeadingCompass(telemetry.headingDeg)}
-                <span className="text-slate-400 mx-1.5 font-sans">·</span>
-                <span className={`font-sans text-xs ${flightModeColor}`}>{flightModeLabel}</span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setTelemetryOpen(false)}
-              title="계기판 닫기"
-              aria-label="계기판 닫기"
-              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer ml-0.5"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setTelemetryOpen(true)}
-            title="비행 계기판 열기"
-            className="pointer-events-auto px-2.5 py-1.5 rounded-xl bg-slate-950/90 border border-white/15 shadow-lg text-xs font-medium text-slate-200 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+          {/* Top-Right Compact Flight Telemetry Strip (Closable) */}
+          <aside
+            aria-label="비행 계기판"
+            className="fixed top-2.5 right-2.5 sm:top-4 sm:right-4 z-20 pointer-events-none"
           >
-            <Activity className="w-3.5 h-3.5 text-sky-400" />
-            <span>계기판</span>
-            <span className="font-mono-tabular text-[11px] text-slate-300">
-              {telemetry.airspeedKmh.toFixed(0)}km/h
-            </span>
-          </button>
-        )}
-      </aside>
+            {telemetryOpen ? (
+              <div className="pointer-events-auto px-2.5 py-1.5 sm:px-4 sm:py-2.5 rounded-xl bg-slate-950/85 border border-white/10 shadow-lg flex items-center gap-2 sm:gap-5">
+                <div>
+                  <div className="text-[9px] sm:text-[11px] text-slate-400">속도</div>
+                  <div className="font-mono-tabular text-xs sm:text-base font-semibold text-white">
+                    {telemetry.airspeedKmh.toFixed(0)}
+                    <span className="text-[9px] sm:text-[11px] text-slate-400 ml-0.5 sm:ml-1">km/h</span>
+                  </div>
+                </div>
+
+                <div className="h-5 sm:h-7 w-px bg-white/10" />
+
+                <div>
+                  <div className="text-[9px] sm:text-[11px] text-slate-400">
+                    고도<span className="hidden sm:inline"> (AGL)</span>
+                  </div>
+                  <div className="font-mono-tabular text-xs sm:text-base font-semibold text-white">
+                    {Math.round(telemetry.altitudeMsl)}
+                    <span className="text-[9px] sm:text-[11px] text-slate-400 ml-0.5 sm:ml-1">
+                      m<span className="hidden sm:inline"> ({Math.round(telemetry.altitudeAgl)}m)</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="h-5 sm:h-7 w-px bg-white/10" />
+
+                <div>
+                  <div className="text-[9px] sm:text-[11px] text-slate-400">
+                    승강<span className="hidden sm:inline">률</span>
+                  </div>
+                  <div className={`font-mono-tabular text-xs sm:text-base font-semibold ${varioColor}`}>
+                    {telemetry.varioMs >= 0 ? '+' : ''}
+                    {telemetry.varioMs.toFixed(1)}
+                    <span className="text-[9px] sm:text-[11px] text-slate-400 ml-0.5 sm:ml-1">m/s</span>
+                  </div>
+                </div>
+
+                <div className="hidden lg:block h-7 w-px bg-white/10" />
+
+                <div className="hidden lg:block">
+                  <div className="text-[11px] text-slate-400">바람</div>
+                  <div className="font-mono-tabular text-sm font-semibold text-slate-100">
+                    {telemetry.windSpeedMs.toFixed(1)}
+                    <span className="text-[11px] text-slate-400 ml-1">
+                      m/s {formatCompassDir(telemetry.windDirDeg)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="hidden md:block h-7 w-px bg-white/10" />
+
+                <div className="hidden md:block">
+                  <div className="text-[11px] text-slate-400">방위 · 비행 상태</div>
+                  <div className="font-mono-tabular text-sm font-medium text-sky-300">
+                    {formatHeadingCompass(telemetry.headingDeg)}
+                    <span className="text-slate-400 mx-1.5 font-sans">·</span>
+                    <span className={`font-sans text-xs ${flightModeColor}`}>{flightModeLabel}</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setTelemetryOpen(false)}
+                  title="계기판 닫기"
+                  aria-label="계기판 닫기"
+                  className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer ml-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setTelemetryOpen(true)}
+                title="비행 계기판 열기"
+                className="pointer-events-auto px-2.5 py-1.5 rounded-xl bg-slate-950/90 border border-white/15 shadow-lg text-xs font-medium text-slate-200 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Activity className="w-3.5 h-3.5 text-sky-400" />
+                <span>계기판</span>
+                <span className="font-mono-tabular text-[11px] text-slate-300">
+                  {telemetry.airspeedKmh.toFixed(0)}km/h
+                </span>
+              </button>
+            )}
+          </aside>
+        </>
+      )}
 
       {/* Non-intrusive loading or fallback notice */}
       {!tilesReady && engine === 'tiles3d' && (
@@ -483,6 +556,9 @@ export default function App() {
               {flightAborted
                 ? `${selectedSite.name} 비행을 중단했습니다.`
                 : `${selectedSite.name} 비행을 마쳤습니다.`}
+              <span className="block text-slate-400 mt-0.5">
+                {selectedGlider.brand} {selectedGlider.model} ({selectedGlider.enRating})
+              </span>
             </p>
             <div className="grid grid-cols-2 gap-3 pt-1 text-left bg-slate-900/90 rounded-lg p-3 border border-white/10">
               <div>
@@ -499,41 +575,53 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleRelaunch}
-              className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold transition-colors cursor-pointer"
-            >
-              다시 이륙하기 (R)
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSetupOpen(true)}
+                className="flex-1 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+              >
+                기체·장소 변경
+              </button>
+              <button
+                type="button"
+                onClick={handleRelaunch}
+                className="flex-1 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                다시 이륙 (R)
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Collapsible Bottom Control Dock */}
-      <ControlDock
-        collapsed={dockCollapsed}
-        onToggleCollapse={() => setDockCollapsed((c) => !c)}
-        activeInputs={activeInputs}
-        onInputHold={updateInputState}
-        sites={LAUNCH_SITES}
-        selectedSite={selectedSite}
-        onSelectSite={handleSelectSite}
-        onOpenSearch={() => setSearchOpen(true)}
-        cameraMode={cameraMode}
-        onChangeCameraMode={setCameraMode}
-        engine={engine}
-        onChangeEngine={(next) => {
-          setEngineNotice(null);
-          setEngine(next);
-        }}
-        hasMapsApiKey={hasMapsApiKey}
-        audioEnabled={audioEnabled}
-        onToggleAudio={() => setAudioEnabled((a) => !a)}
-        landed={telemetry.landed}
-        onAbortFlight={handleAbortFlight}
-        onRelaunch={handleRelaunch}
-      />
+      {flightStarted && (
+        <ControlDock
+          collapsed={dockCollapsed}
+          onToggleCollapse={() => setDockCollapsed((c) => !c)}
+          activeInputs={activeInputs}
+          onInputHold={updateInputState}
+          sites={LAUNCH_SITES}
+          selectedSite={selectedSite}
+          onSelectSite={handleSelectSite}
+          onOpenSearch={() => setSearchOpen(true)}
+          onOpenSetup={() => setSetupOpen(true)}
+          cameraMode={cameraMode}
+          onChangeCameraMode={setCameraMode}
+          engine={engine}
+          onChangeEngine={(next) => {
+            setEngineNotice(null);
+            setEngine(next);
+          }}
+          hasMapsApiKey={hasMapsApiKey}
+          audioEnabled={audioEnabled}
+          onToggleAudio={() => setAudioEnabled((a) => !a)}
+          landed={telemetry.landed}
+          onAbortFlight={handleAbortFlight}
+          onRelaunch={handleRelaunch}
+        />
+      )}
 
       {/* Mandatory Google Brand & Tile / Satellite Imagery Data Attributions */}
       {((engine === 'tiles3d' && hasMapsApiKey) ||
@@ -547,6 +635,23 @@ export default function App() {
           )}
         </div>
       )}
+
+      {/* Pre-Flight Brand Glider & Launch Site Selector */}
+      <PreFlightModal
+        open={!flightStarted || setupOpen}
+        canClose={flightStarted}
+        selectedGlider={selectedGlider}
+        onSelectGlider={setSelectedGlider}
+        sites={LAUNCH_SITES}
+        selectedSite={selectedSite}
+        onSelectSite={handleSelectSite}
+        flightTimeStr={flightTimeStr}
+        onChangeFlightTime={setFlightTimeStr}
+        hasMapsApiKey={hasMapsApiKey}
+        onOpenSearch={() => setSearchOpen(true)}
+        onStartFlight={handleStartFlight}
+        onClose={() => setSetupOpen(false)}
+      />
 
       {/* Anywhere-on-Earth Place Search Modal */}
       {hasMapsApiKey && (

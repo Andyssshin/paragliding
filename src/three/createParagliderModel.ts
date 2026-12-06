@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GliderCanopyColors } from '../types/flight';
 
 export interface ParagliderRig {
   root: THREE.Group;
@@ -10,6 +11,7 @@ export interface ParagliderRig {
   leftRibbon: THREE.Mesh;
   rightRibbon: THREE.Mesh;
   pilotHead: THREE.Group;
+  updateCanopyColors: (colors: GliderCanopyColors) => void;
   updateVisuals: (
     leftBrake: number,
     rightBrake: number,
@@ -20,22 +22,29 @@ export interface ParagliderRig {
   dispose: () => void;
 }
 
-function createCanopyTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+const DEFAULT_CANOPY_COLORS: GliderCanopyColors = {
+  primary: '#f8fafc',
+  secondary: '#dc2626',
+  accent: '#0284c7',
+};
 
-  // Base crisp titanium white ripstop nylon
-  ctx.fillStyle = '#f8fafc';
+function paintCanopyCanvas(
+  canvas: HTMLCanvasElement,
+  colors: GliderCanopyColors
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // Base canopy nylon color
+  ctx.fillStyle = colors.primary;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   // Leading-edge dark slate band
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, canvas.width, 96);
 
-  // High-visibility international orange racing chevron across span
-  ctx.fillStyle = '#f97316';
+  // Brand racing chevron across span
+  ctx.fillStyle = colors.secondary;
   ctx.beginPath();
   ctx.moveTo(0, 120);
   ctx.lineTo(canvas.width * 0.5, 220);
@@ -46,8 +55,8 @@ function createCanopyTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // Accent cyan-blue wingtip panels
-  ctx.fillStyle = '#0284c7';
+  // Accent wingtip panels
+  ctx.fillStyle = colors.accent;
   ctx.fillRect(0, 96, 130, 320);
   ctx.fillRect(canvas.width - 130, 96, 130, 320);
 
@@ -55,7 +64,7 @@ function createCanopyTexture(maxAnisotropy: number): THREE.CanvasTexture {
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(0, 440, canvas.width, 72);
 
-  // Subtle cell seam lines (21 cells)
+  // Subtle cell seam lines (22 cells)
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
   ctx.lineWidth = 2;
   const cellCount = 22;
@@ -76,13 +85,23 @@ function createCanopyTexture(maxAnisotropy: number): THREE.CanvasTexture {
     ctx.lineTo(canvas.width, y);
     ctx.stroke();
   }
+}
+
+function createCanopyTexture(
+  maxAnisotropy: number,
+  colors: GliderCanopyColors
+): { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture } {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 512;
+  paintCanopyCanvas(canvas, colors);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = maxAnisotropy;
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
-  return texture;
+  return { canvas, texture };
 }
 
 function buildCanopyGeometry(): {
@@ -177,7 +196,10 @@ function buildCanopyGeometry(): {
   };
 }
 
-export function createParagliderModel(maxAnisotropy: number): ParagliderRig {
+export function createParagliderModel(
+  maxAnisotropy: number,
+  initialColors: GliderCanopyColors = DEFAULT_CANOPY_COLORS
+): ParagliderRig {
   const disposables: Array<{ dispose: () => void }> = [];
   const root = new THREE.Group();
 
@@ -186,7 +208,10 @@ export function createParagliderModel(maxAnisotropy: number): ParagliderRig {
   canopyGroup.position.set(0, 5.25, 0);
   root.add(canopyGroup);
 
-  const canopyTexture = createCanopyTexture(maxAnisotropy);
+  const { canvas: canopyCanvas, texture: canopyTexture } = createCanopyTexture(
+    maxAnisotropy,
+    initialColors
+  );
   disposables.push(canopyTexture);
 
   const { geometry: canopyGeo, basePositions, spanNormAttr, chordNormAttr } =
@@ -211,7 +236,7 @@ export function createParagliderModel(maxAnisotropy: number): ParagliderRig {
   stabiloGeo.rotateX(-Math.PI / 2);
   disposables.push(stabiloGeo);
   const stabiloMat = new THREE.MeshStandardMaterial({
-    color: 0xf97316,
+    color: new THREE.Color(initialColors.secondary),
     roughness: 0.5,
     metalness: 0.1,
   });
@@ -505,6 +530,13 @@ export function createParagliderModel(maxAnisotropy: number): ParagliderRig {
     rightRibbon.rotation.x = Math.cos(elapsed * flutterSpeed * 1.3 + 0.8) * 0.12;
   };
 
+  const updateCanopyColors = (colors: GliderCanopyColors) => {
+    paintCanopyCanvas(canopyCanvas, colors);
+    canopyTexture.needsUpdate = true;
+    stabiloMat.color.set(colors.secondary);
+    ribbonMat.color.set(colors.accent);
+  };
+
   const dispose = () => {
     disposables.forEach((d) => d.dispose());
   };
@@ -519,6 +551,7 @@ export function createParagliderModel(maxAnisotropy: number): ParagliderRig {
     leftRibbon,
     rightRibbon,
     pilotHead,
+    updateCanopyColors,
     updateVisuals,
     dispose,
   };

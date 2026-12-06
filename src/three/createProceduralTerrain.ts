@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { LaunchSite, ThermalColumn } from '../types/flight';
+import { SolarAtmosphere } from '../simulation/solarPosition';
 import {
   createSatelliteProjection,
   enuToMercatorUv,
@@ -14,6 +15,7 @@ export interface FlightEnvironment {
   thermalGroup: THREE.Group;
   fallbackTerrainGroup: THREE.Group;
   getFallbackTerrainHeight: (x: number, z: number) => number;
+  updateSkyAtmosphere: (atmos: SolarAtmosphere) => void;
   updateEnvironment: (
     playerPos: THREE.Vector3,
     airspeedMs: number,
@@ -35,7 +37,11 @@ export interface FlightEnvironmentOptions {
   onSatelliteSource?: (source: SatelliteProvider) => void;
 }
 
-function createSkyDome(): { mesh: THREE.Mesh; disposables: Array<{ dispose: () => void }> } {
+function createSkyDome(): {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  disposables: Array<{ dispose: () => void }>;
+} {
   const geo = new THREE.SphereGeometry(32000, 32, 20);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -45,12 +51,14 @@ function createSkyDome(): { mesh: THREE.Mesh; disposables: Array<{ dispose: () =
       midColor: { value: new THREE.Color(0x38bdf8) },
       horizonColor: { value: new THREE.Color(0xdbeafe) },
       groundColor: { value: new THREE.Color(0x1e293b) },
+      sunDir: { value: new THREE.Vector3(0.45, 0.65, -0.6).normalize() },
+      sunColor: { value: new THREE.Color(0xfffbeb) },
     },
     vertexShader: `
-      varying vec3 vWorldPos;
+      varying vec3 vLocalDir;
       void main() {
+        vLocalDir = normalize(position);
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPos = worldPos.xyz;
         gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
     `,
@@ -59,9 +67,19 @@ function createSkyDome(): { mesh: THREE.Mesh; disposables: Array<{ dispose: () =
       uniform vec3 midColor;
       uniform vec3 horizonColor;
       uniform vec3 groundColor;
-      varying vec3 vWorldPos;
+      uniform vec3 sunDir;
+      uniform vec3 sunColor;
+      varying vec3 vLocalDir;
+
+      float starHash(vec3 p) {
+        p = fract(p * vec3(443.897, 441.423, 437.195));
+        p += dot(p, p.yzx + 19.19);
+        return fract((p.x + p.y) * p.z);
+      }
+
       void main() {
-        float h = normalize(vWorldPos).y;
+        vec3 dir = normalize(vLocalDir);
+        float h = dir.y;
         vec3 col = horizonColor;
         if (h > 0.0) {
           float t1 = smoothstep(0.0, 0.18, h);
@@ -71,6 +89,31 @@ function createSkyDome(): { mesh: THREE.Mesh; disposables: Array<{ dispose: () =
         } else {
           col = mix(horizonColor, groundColor, smoothstep(0.0, -0.25, h));
         }
+
+        // Solar disc, inner corona, and atmospheric Mie scattering glow
+        vec3 sDir = normalize(sunDir);
+        float sunDot = max(dot(dir, sDir), 0.0);
+        float aboveHorizon = smoothstep(-0.02, 0.025, h);
+        float sunAbove = smoothstep(-0.08, 0.03, sDir.y);
+
+        float solarDisc = smoothstep(0.99935, 0.99972, sunDot);
+        float solarCorona = pow(sunDot, 160.0) * 0.85;
+        float solarGlow = pow(sunDot, 10.0) * 0.34 * (1.0 - smoothstep(0.15, 0.75, h) * 0.55);
+
+        col += sunColor * (solarGlow + solarCorona) * aboveHorizon * sunAbove;
+        col = mix(col, sunColor * 1.35, solarDisc * aboveHorizon * sunAbove);
+
+        // Subtle stars when sun is below or near horizon
+        float nightMask = clamp(-sDir.y * 5.0, 0.0, 1.0) * smoothstep(0.05, 0.35, h);
+        if (nightMask > 0.01) {
+          vec3 grid = floor(dir * 260.0);
+          float n = starHash(grid);
+          if (n > 0.9965) {
+            float twinkle = (n - 0.9965) / 0.0035;
+            col += vec3(0.85, 0.92, 1.0) * twinkle * nightMask * 0.85;
+          }
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -78,7 +121,7 @@ function createSkyDome(): { mesh: THREE.Mesh; disposables: Array<{ dispose: () =
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
-  return { mesh, disposables: [geo, mat] };
+  return { mesh, material: mat, disposables: [geo, mat] };
 }
 
 function fbmHeight(x: number, z: number, valleyDrop: number, headingRad: number): number {
@@ -329,6 +372,15 @@ export function createFlightEnvironment(
     }
   };
 
+  const updateSkyAtmosphere = (atmos: SolarAtmosphere) => {
+    sky.material.uniforms.topColor.value.copy(atmos.topColor);
+    sky.material.uniforms.midColor.value.copy(atmos.midColor);
+    sky.material.uniforms.horizonColor.value.copy(atmos.horizonColor);
+    sky.material.uniforms.groundColor.value.copy(atmos.groundColor);
+    sky.material.uniforms.sunDir.value.copy(atmos.sunDir);
+    sky.material.uniforms.sunColor.value.copy(atmos.sunColor);
+  };
+
   const setFallbackTerrainVisible = (visible: boolean) => {
     fallbackTerrainGroup.visible = visible;
   };
@@ -348,6 +400,7 @@ export function createFlightEnvironment(
     thermalGroup,
     fallbackTerrainGroup,
     getFallbackTerrainHeight,
+    updateSkyAtmosphere,
     updateEnvironment,
     setFallbackTerrainVisible,
     setSkyVisible,

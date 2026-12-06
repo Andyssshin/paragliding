@@ -9,6 +9,7 @@ import {
   CameraMode,
   ControlInputs,
   FlightTelemetry,
+  GliderSpec,
   LaunchSite,
   TerrainEngine,
 } from '../types/flight';
@@ -20,7 +21,8 @@ import {
   stepParagliderPhysics,
 } from '../simulation/paragliderPhysics';
 import { localEnuToGeodetic } from '../data/launchSites';
-import { createParagliderModel } from '../three/createParagliderModel';
+import { computeSolarAtmosphere, SolarAtmosphere } from '../simulation/solarPosition';
+import { createParagliderModel, ParagliderRig } from '../three/createParagliderModel';
 import { createFlightEnvironment } from '../three/createProceduralTerrain';
 import { VarioAudioEngine } from '../audio/varioAudio';
 import { Map3DCameraSyncState } from './GoogleMaps3DBackground';
@@ -37,6 +39,9 @@ const _raycaster = new THREE.Raycaster();
 
 interface ParagliderViewportProps {
   site: LaunchSite;
+  glider: GliderSpec;
+  flightStarted: boolean;
+  flightTimeMinutes: number;
   engine: TerrainEngine;
   cameraMode: CameraMode;
   audioEnabled: boolean;
@@ -52,6 +57,9 @@ interface ParagliderViewportProps {
 
 export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
   site,
+  glider,
+  flightStarted,
+  flightTimeMinutes,
   engine,
   cameraMode,
   audioEnabled,
@@ -67,6 +75,15 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
 
   // Store latest React props in refs so the WebGL scene never tears down on HUD updates
+  const gliderRef = useRef<GliderSpec>(glider);
+  gliderRef.current = glider;
+
+  const flightStartedRef = useRef<boolean>(flightStarted);
+  flightStartedRef.current = flightStarted;
+
+  const flightTimeMinutesRef = useRef<number>(flightTimeMinutes);
+  flightTimeMinutesRef.current = flightTimeMinutes;
+
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   cameraModeRef.current = cameraMode;
 
@@ -86,8 +103,21 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
   onTilesReadyRef.current = onTilesReadyChange;
 
   const audioEngineRef = useRef<VarioAudioEngine | null>(null);
-  const flightStateRef = useRef<ParagliderState>(createInitialParagliderState(site));
+  const paragliderRigRef = useRef<ParagliderRig | null>(null);
+  const flightStateRef = useRef<ParagliderState>(
+    createInitialParagliderState(site, glider)
+  );
   const thermalsRef = useRef(generateThermalsForSite(site));
+
+  // Update 3D wing livery immediately when user picks a different glider
+  useEffect(() => {
+    paragliderRigRef.current?.updateCanopyColors(glider.colors);
+    if (!flightStartedRef.current) {
+      const fresh = createInitialParagliderState(site, glider);
+      flightStateRef.current = fresh;
+      onTelemetryRef.current(buildTelemetrySnapshot(fresh, site));
+    }
+  }, [glider, site]);
 
   // Sync audio toggle & unlock Web Audio on first user interaction
   useEffect(() => {
@@ -106,11 +136,13 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
     };
   }, []);
 
-  // Reset flight position when relaunchNonce changes
+  // Reset flight position when relaunchNonce, site, or flightStarted changes
   useEffect(() => {
-    flightStateRef.current = createInitialParagliderState(site);
+    const fresh = createInitialParagliderState(site, gliderRef.current);
+    flightStateRef.current = fresh;
     thermalsRef.current = generateThermalsForSite(site);
-  }, [site, relaunchNonce]);
+    onTelemetryRef.current(buildTelemetrySnapshot(fresh, site));
+  }, [site, relaunchNonce, flightStarted]);
 
   // Immediately stop flight when user clicks Abort Flight
   useEffect(() => {
@@ -221,8 +253,9 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
 
     // Procedural paraglider & environment
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
-    const paraglider = createParagliderModel(maxAnisotropy);
+    const paraglider = createParagliderModel(maxAnisotropy, gliderRef.current.colors);
     paraglider.root.rotation.order = 'YXZ';
+    paragliderRigRef.current = paraglider;
     scene.add(paraglider.root);
 
     const thermals = thermalsRef.current;
@@ -413,6 +446,12 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
       frameId = window.setTimeout(poll, 5);
     };
 
+    let cachedAtmosMin = -9999;
+    let cachedAtmos: SolarAtmosphere = computeSolarAtmosphere(
+      site.lat,
+      flightTimeMinutesRef.current
+    );
+
     const tick = () => {
       if (disposed) return;
 
@@ -420,6 +459,20 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
       const elapsed = clock.getElapsedTime();
       const currentEngine = engineRef.current;
       const state = flightStateRef.current;
+
+      // Update solar position & atmosphere whenever simulated flight time changes
+      const currentSimMinutes =
+        flightTimeMinutesRef.current + (flightStartedRef.current ? state.flightTimeSec / 60 : 0);
+      if (Math.abs(currentSimMinutes - cachedAtmosMin) >= 0.25) {
+        cachedAtmosMin = currentSimMinutes;
+        cachedAtmos = computeSolarAtmosphere(site.lat, currentSimMinutes);
+        env.updateSkyAtmosphere(cachedAtmos);
+        keyLight.color.copy(cachedAtmos.keyLightColor);
+        keyLight.intensity = cachedAtmos.keyLightIntensity;
+        hemiLight.color.copy(cachedAtmos.hemiSkyColor);
+        hemiLight.groundColor.copy(cachedAtmos.hemiGroundColor);
+        hemiLight.intensity = cachedAtmos.hemiIntensity;
+      }
 
       // Update environment visibility per engine
       if (currentEngine === 'maps3d') {
@@ -429,14 +482,20 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
       } else if (currentEngine === 'tiles3d') {
         env.setSkyVisible(true);
         env.setFallbackTerrainVisible(false);
-        if (!scene.fog) {
-          scene.fog = new THREE.FogExp2(0xdbeafe, 0.000042);
+        if (!(scene.fog instanceof THREE.FogExp2)) {
+          scene.fog = new THREE.FogExp2(cachedAtmos.horizonColor.getHex(), 0.000042);
+        } else {
+          scene.fog.color.copy(cachedAtmos.horizonColor);
+          scene.fog.density = 0.000042;
         }
       } else {
         env.setSkyVisible(true);
         env.setFallbackTerrainVisible(true);
-        if (!scene.fog) {
-          scene.fog = new THREE.FogExp2(0xdbeafe, 0.000085);
+        if (!(scene.fog instanceof THREE.FogExp2)) {
+          scene.fog = new THREE.FogExp2(cachedAtmos.horizonColor.getHex(), 0.000085);
+        } else {
+          scene.fog.color.copy(cachedAtmos.horizonColor);
+          scene.fog.density = 0.000085;
         }
       }
 
@@ -495,17 +554,30 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
         }
       }
 
-      // Step paraglider flight aerodynamics (28 km/h trim, live wind, ridge lift, thermalling)
-      const { wx, wz } = stepParagliderPhysics(
-        state,
-        controlsRef.current,
-        site,
-        thermalsRef.current,
-        elapsed,
-        dt,
-        raycastedGroundY,
-        raycastedSlopeAlongWind
-      );
+      let wx = 0;
+      let wz = 0;
+
+      if (flightStartedRef.current) {
+        // Step paraglider flight aerodynamics with selected glider polar speed & glide ratio
+        const windRes = stepParagliderPhysics(
+          state,
+          controlsRef.current,
+          site,
+          gliderRef.current,
+          thermalsRef.current,
+          elapsed,
+          dt,
+          raycastedGroundY,
+          raycastedSlopeAlongWind
+        );
+        wx = windRes.wx;
+        wz = windRes.wz;
+      } else {
+        // Pre-flight launch stand idle (gentle breeze indicator without descending)
+        const windMoveRad = THREE.MathUtils.degToRad(site.windDirDeg) + Math.PI;
+        wx = -Math.sin(windMoveRad) * site.windSpeedMs;
+        wz = Math.cos(windMoveRad) * site.windSpeedMs;
+      }
 
       // Update paraglider 3D model transform & canopy deformation
       paraglider.root.position.copy(state.position);
@@ -520,11 +592,12 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
         elapsed
       );
 
-      // Keep shadow light centered on player
+      // Align shadow keyLight with real solar azimuth & elevation
+      const lightDirY = Math.max(0.14, cachedAtmos.sunDir.y);
       keyLight.position.set(
-        state.position.x + 1800,
-        state.position.y + 2600,
-        state.position.z + 1200
+        state.position.x + cachedAtmos.sunDir.x * 3200,
+        state.position.y + lightDirY * 3200,
+        state.position.z + cachedAtmos.sunDir.z * 3200
       );
       keyLight.target.position.copy(state.position);
 
@@ -652,12 +725,16 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
       }
 
       // Update procedural variometer-altimeter audio
-      varioAudio.update(
-        state.airspeedMs,
-        state.verticalSpeedMs,
-        state.landed,
-        state.windSpeedMs
-      );
+      if (flightStartedRef.current) {
+        varioAudio.update(
+          state.airspeedMs,
+          state.verticalSpeedMs,
+          state.landed,
+          state.windSpeedMs
+        );
+      } else {
+        varioAudio.update(0, 0, true, 0);
+      }
 
       // Push throttled telemetry snapshot (~12 Hz) to React HUD
       if (elapsed - lastTelemetryPush > 0.08) {
@@ -692,6 +769,7 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
 
       varioAudio.dispose();
       audioEngineRef.current = null;
+      paragliderRigRef.current = null;
 
       if (tilesRenderer) {
         scene.remove(tilesRenderer.group);
