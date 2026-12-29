@@ -41,6 +41,7 @@ interface ParagliderViewportProps {
   site: LaunchSite;
   glider: GliderSpec;
   flightStarted: boolean;
+  paused: boolean;
   flightTimeMinutes: number;
   engine: TerrainEngine;
   cameraMode: CameraMode;
@@ -59,6 +60,7 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
   site,
   glider,
   flightStarted,
+  paused,
   flightTimeMinutes,
   engine,
   cameraMode,
@@ -80,6 +82,9 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
 
   const flightStartedRef = useRef<boolean>(flightStarted);
   flightStartedRef.current = flightStarted;
+
+  const pausedRef = useRef<boolean>(paused);
+  pausedRef.current = paused;
 
   const flightTimeMinutesRef = useRef<number>(flightTimeMinutes);
   flightTimeMinutesRef.current = flightTimeMinutes;
@@ -123,6 +128,11 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
   useEffect(() => {
     audioEngineRef.current?.setEnabled(audioEnabled);
   }, [audioEnabled]);
+
+  // Silence the variometer & wind while the flight is paused
+  useEffect(() => {
+    audioEngineRef.current?.setPaused(paused);
+  }, [paused]);
 
   useEffect(() => {
     const unlockAudio = () => {
@@ -282,6 +292,7 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
 
     // Audio engine
     const varioAudio = new VarioAudioEngine();
+    varioAudio.setPaused(pausedRef.current);
     varioAudio.setEnabled(audioEnabled);
     audioEngineRef.current = varioAudio;
 
@@ -419,6 +430,10 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
     const clock = new THREE.Clock();
     let frameId = 0;
     let disposed = false;
+    // Simulation time only advances while unpaused, so gusts & animations resume seamlessly
+    let simElapsed = 0;
+    let windX = 0;
+    let windZ = 0;
     let lastTelemetryPush = 0;
     let lastRaycastTime = 0;
     let lastAttributionTime = 0;
@@ -455,8 +470,12 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
     const tick = () => {
       if (disposed) return;
 
-      const dt = clock.getDelta();
+      // Read the clock every frame, even when paused, so resuming never sees a large delta
+      const frameDt = clock.getDelta();
       const elapsed = clock.getElapsedTime();
+      const isPaused = pausedRef.current;
+      const dt = isPaused ? 0 : frameDt;
+      simElapsed += dt;
       const currentEngine = engineRef.current;
       const state = flightStateRef.current;
 
@@ -554,10 +573,9 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
         }
       }
 
-      let wx = 0;
-      let wz = 0;
-
-      if (flightStartedRef.current) {
+      if (isPaused) {
+        // Hold the current flight state and last wind until the settings window closes
+      } else if (flightStartedRef.current) {
         // Step paraglider flight aerodynamics with selected glider polar speed & glide ratio
         const windRes = stepParagliderPhysics(
           state,
@@ -565,18 +583,18 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
           site,
           gliderRef.current,
           thermalsRef.current,
-          elapsed,
+          simElapsed,
           dt,
           raycastedGroundY,
           raycastedSlopeAlongWind
         );
-        wx = windRes.wx;
-        wz = windRes.wz;
+        windX = windRes.wx;
+        windZ = windRes.wz;
       } else {
         // Pre-flight launch stand idle (gentle breeze indicator without descending)
         const windMoveRad = THREE.MathUtils.degToRad(site.windDirDeg) + Math.PI;
-        wx = -Math.sin(windMoveRad) * site.windSpeedMs;
-        wz = Math.cos(windMoveRad) * site.windSpeedMs;
+        windX = -Math.sin(windMoveRad) * site.windSpeedMs;
+        windZ = Math.cos(windMoveRad) * site.windSpeedMs;
       }
 
       // Update paraglider 3D model transform & canopy deformation
@@ -589,7 +607,7 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
         state.rightBrake,
         state.speedBar,
         state.airspeedMs,
-        elapsed
+        simElapsed
       );
 
       // Align shadow keyLight with real solar azimuth & elevation
@@ -605,9 +623,9 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
       env.updateEnvironment(
         state.position,
         state.airspeedMs,
-        wx,
-        wz,
-        elapsed,
+        windX,
+        windZ,
+        simElapsed,
         dt,
         state.activeThermalId
       );

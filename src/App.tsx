@@ -371,6 +371,7 @@ export default function App() {
         site={selectedSite}
         glider={selectedGlider}
         flightStarted={flightStarted}
+        paused={flightStarted && setupOpen}
         flightTimeMinutes={parseTimeStringToMinutes(flightTimeStr)}
         engine={engine}
         cameraMode={cameraMode}
