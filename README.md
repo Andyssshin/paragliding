@@ -21,6 +21,7 @@ npm을 쓴다면 Bun 없이 `npm install`과 `npm run dev`로도 실행할 수 �
 | --- | --- |
 | `bun run dev` | 개발 서버 실행 (포트 3000, 같은 네트워크의 다른 기기에서도 접속 가능) |
 | `bun run build` | `dist/`에 배포용 빌드 생성 |
+| `bun run build:page` | `dist-page/`에 외부 지도 접속이 필요 없는 단독 페이지 생성 |
 | `bun run preview` | 빌드 결과 미리 보기 (포트 4173) |
 | `bun run lint` | TypeScript 타입 검사 |
 | `bun run test` | 자동 테스트 실행 |
@@ -58,6 +59,17 @@ npm을 쓴다면 Bun 없이 `npm install`과 `npm run dev`로도 실행할 수 �
 - `VITE_`로 시작하는 값은 브라우저로 전달되는 코드에 포함됩니다. Google Cloud 콘솔에서 허용할 웹사이트(예: `http://localhost:3000`)와 위 네 가지 API로 키 사용을 제한하세요.
 - 결제 주소가 유럽경제지역(EEA)이면 Map Tiles API의 일부 콘텐츠가 제공되지 않을 수 있습니다. [Google 안내](https://developers.google.com/maps/documentation/tile/get-api-key)를 확인하세요.
 - `.env.example`의 `GEMINI_API_KEY`와 `APP_URL`은 현재 앱 코드에서 쓰지 않으므로 그대로 두어도 됩니다.
+
+## 단독 페이지 빌드
+
+`bun run build:page`는 외부 지도 서버에 접속할 수 없는 곳에 올릴 정적 페이지를 만듭니다.
+
+- 기본 활공장 5곳의 위성 사진과 고도를 `standalone/terrain/`에서 함께 담습니다.
+- Google 3D 지형과 장소 검색은 빠집니다. `.env.local`에 지도 키가 있어도 결과물에 넣지 않습니다.
+- 파일을 직접 열지 말고 웹 서버로 여세요. 예: `bun run preview --outDir dist-page`
+- `src/data/launchSites.ts`의 활공장 좌표를 바꾸거나 추가하면 `scripts/bake_terrain.py`에도 반영하고 다시 실행하세요. 실행 방법은 파일 맨 위에 있습니다.
+
+데이터 출처: Copernicus Sentinel-2(2022–2024년 데이터를 가공), [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)(AWS Open Data).
 
 ## 조작 키
 
