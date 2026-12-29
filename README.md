@@ -4,7 +4,7 @@
 
 ## 설치와 실행
 
-[Bun](https://bun.sh)과 Node.js(20.19 이상 또는 22.12 이상)가 필요합니다.
+Node.js(20.19 이상 또는 22.12 이상)와 [Bun](https://bun.sh)이 필요합니다.
 
 ```bash
 git clone https://github.com/Andyssshin/paragliding.git
@@ -15,7 +15,7 @@ bun run dev
 
 브라우저에서 <http://localhost:3000>을 엽니다.
 
-> `npm install`은 현재 의존성 버전 충돌(ERESOLVE)로 실패합니다. 저장소의 `bun.lock`에 맞춰 Bun으로 설치하세요.
+npm을 쓴다면 Bun 없이 `npm install`과 `npm run dev`로도 실행할 수 있습니다. 아래 명령의 `bun run`도 `npm run`으로 바꿔 쓰면 됩니다. 다만 저장소에는 Bun 잠금 파일(`bun.lock`)만 있으므로, 같은 패키지 버전으로 설치하려면 Bun을 쓰세요.
 
 | 명령 | 하는 일 |
 | --- | --- |
