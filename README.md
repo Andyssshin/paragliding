@@ -23,6 +23,7 @@ npm을 쓴다면 Bun 없이 `npm install`과 `npm run dev`로도 실행할 수 �
 | `bun run build` | `dist/`에 배포용 빌드 생성 |
 | `bun run preview` | 빌드 결과 미리 보기 (포트 4173) |
 | `bun run lint` | TypeScript 타입 검사 |
+| `bun run test` | 자동 테스트 실행 |
 
 ## 지도 키 설정
 
