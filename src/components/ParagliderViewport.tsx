@@ -280,7 +280,9 @@ export const ParagliderViewport: React.FC<ParagliderViewportProps> = ({
               ? 'Google Satellite Imagery'
               : source === 'esri'
                 ? 'Esri, Maxar, Earthstar Geographics'
-                : 'EOX Sentinel-2 Cloudless'
+                : source === 'bundled'
+                  ? 'Contains modified Copernicus Sentinel data 2022–2024 · Elevation: Terrain Tiles (AWS)'
+                  : 'EOX Sentinel-2 Cloudless'
           );
         }
       },

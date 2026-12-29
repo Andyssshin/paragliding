@@ -1,12 +1,16 @@
 /// <reference types="google.maps" />
 import * as THREE from 'three';
+import { LAUNCH_SITES } from '../data/launchSites';
 import { LaunchSite } from '../types/flight';
 
 const EARTH_RADIUS_M = 6378137;
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 
-export type SatelliteProvider = 'google' | 'esri' | 'eox';
+export type SatelliteProvider = 'google' | 'esri' | 'eox' | 'bundled';
+
+// Set only by `vite build --mode page`, which ships terrain/ files next to the page
+const USE_BUNDLED_TERRAIN = import.meta.env.VITE_BUNDLED_TERRAIN === 'true';
 
 export interface SatelliteTerrainProjection {
   lat0: number;
@@ -255,6 +259,18 @@ export async function loadSatelliteImageryMosaic(
   const centerTx = Math.floor((proj.txMin + proj.txMax) * 0.5);
   const centerTy = Math.floor((proj.tyMin + proj.tyMax) * 0.5);
 
+  if (USE_BUNDLED_TERRAIN) {
+    // The mosaic covers exactly the projection's zoom-13 tile range (see scripts/bake_terrain.py)
+    const siteId = LAUNCH_SITES.find((s) => s.lat === proj.lat0 && s.lon === proj.lon0)?.id;
+    if (!siteId) return;
+    const mosaic = await fetchTileImage(`./terrain/${siteId}.jpg`, false, signal);
+    if (!mosaic || signal.aborted) return;
+    onSourceResolved?.('bundled');
+    ctx.drawImage(mosaic, 0, 0, canvas.width, canvas.height);
+    texture.needsUpdate = true;
+    return;
+  }
+
   let activeProvider: SatelliteProvider | null = null;
   let googleSession: string | null = null;
   let centerProbeImg: HTMLImageElement | null = null;
@@ -414,6 +430,18 @@ export interface RealDemGrid {
   sampleLocalY: (x: number, z: number) => number;
 }
 
+async function fetchBundledElevations(
+  siteId: string,
+  signal: AbortSignal
+): Promise<number[] | null> {
+  try {
+    const res = await fetch(`./terrain/${siteId}.json`, { signal });
+    return res.ok ? ((await res.json()) as number[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchOpenMeteoElevations(
   coords: Array<{ lat: number; lon: number }>,
   signal: AbortSignal
@@ -531,9 +559,11 @@ export async function loadRealTerrainDem(
     }
   }
 
-  let elevations = await fetchGoogleElevations(coords, signal);
+  let elevations = USE_BUNDLED_TERRAIN
+    ? await fetchBundledElevations(site.id, signal)
+    : await fetchGoogleElevations(coords, signal);
   if (signal.aborted) return null;
-  if (!elevations) {
+  if (!elevations && !USE_BUNDLED_TERRAIN) {
     elevations = await fetchOpenMeteoElevations(coords, signal);
   }
   if (!elevations || signal.aborted || elevations.length !== coords.length) {

@@ -4,8 +4,20 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  // `--mode page` builds a self-contained copy that needs no external map hosts:
+  // relative URLs, bundled terrain from standalone/, and never a Google Maps key.
+  const isPage = mode === 'page';
   return {
+    ...(isPage && {
+      base: './',
+      publicDir: 'standalone',
+      build: {outDir: 'dist-page'},
+      define: {
+        'import.meta.env.VITE_BUNDLED_TERRAIN': JSON.stringify('true'),
+        'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(''),
+      },
+    }),
     plugins: [
       react(),
       tailwindcss(),
@@ -19,7 +31,7 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
+          const distDir = path.resolve(__dirname, isPage ? 'dist-page' : 'dist');
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
