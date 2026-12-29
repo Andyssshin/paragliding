@@ -268,14 +268,11 @@ export function stepParagliderPhysics(
   const maxMs = glider.maxSpeedKmh / 3.6;
   const minMs = glider.minSpeedKmh / 3.6;
 
-  let targetAirspeed = trimMs;
-  if (isThermalling) {
-    targetAirspeed = THREE.MathUtils.lerp(trimMs, minMs, 0.28);
-  } else if (state.speedBar > 0.01) {
-    targetAirspeed = THREE.MathUtils.lerp(trimMs, maxMs, state.speedBar);
-  } else if (avgBrake > 0.01) {
-    targetAirspeed = THREE.MathUtils.lerp(trimMs, minMs, avgBrake);
-  }
+  // Bar and brakes both ease in and out, so they overlap when the pilot switches between them.
+  // Their effects are combined rather than letting one mask the other until it has fully released.
+  const targetAirspeed = isThermalling
+    ? THREE.MathUtils.lerp(trimMs, minMs, 0.28)
+    : trimMs + (maxMs - trimMs) * state.speedBar - (trimMs - minMs) * avgBrake;
 
   state.airspeedMs = THREE.MathUtils.damp(state.airspeedMs, targetAirspeed, 3.2, safeDt);
 
@@ -301,17 +298,13 @@ export function stepParagliderPhysics(
   state.pitchRad = THREE.MathUtils.damp(state.pitchRad, targetPitch, 5.0, safeDt);
 
   // Compute instantaneous polar glide ratio L/D along the wing's real polar curve
-  let polarLD = glider.glideRatio;
-  if (state.speedBar > 0.01) {
-    // Higher EN-C/EN-D wings retain flatter L/D on bar via barGlideRetention
-    const barLoss = (1 - glider.barGlideRetention) * state.speedBar * state.speedBar;
-    polarLD = glider.glideRatio * (1 - barLoss);
-  } else if (avgBrake > 0.01) {
-    // Light brake (~0.3) approaches minimum sink; deep brake (>0.55) increases profile drag & sink
-    const lightBrakeEfficiency = Math.sin(Math.min(avgBrake, 0.45) * (Math.PI / 0.45)) * 0.06;
-    const deepBrakeDrag = Math.max(0, avgBrake - 0.5) * 0.72;
-    polarLD = glider.glideRatio * Math.max(0.42, 1 + lightBrakeEfficiency - deepBrakeDrag);
-  }
+  // Higher EN-C/EN-D wings retain flatter L/D on bar via barGlideRetention
+  const barLoss = (1 - glider.barGlideRetention) * state.speedBar * state.speedBar;
+  // Light brake (~0.3) approaches minimum sink; deep brake (>0.55) increases profile drag & sink
+  const lightBrakeEfficiency = Math.sin(Math.min(avgBrake, 0.45) * (Math.PI / 0.45)) * 0.06;
+  const deepBrakeDrag = Math.max(0, avgBrake - 0.5) * 0.72;
+  const brakeFactor = Math.max(0.42, 1 + lightBrakeEfficiency - deepBrakeDrag);
+  const polarLD = glider.glideRatio * (1 - barLoss) * brakeFactor;
 
   // Pure polar sink rate = -(Airspeed / Effective L/D)
   const basePolarSink = -(state.airspeedMs / Math.max(3.5, polarLD));

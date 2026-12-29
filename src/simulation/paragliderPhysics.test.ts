@@ -122,6 +122,40 @@ describe.each(XC_GLIDERS.map((g) => ({ name: `${g.brand} ${g.model}`, glider: g 
   }
 );
 
+describe('switching between speedbar and brakes', () => {
+  // Fine enough that a smooth change stays small per step, while a real jump keeps its full size.
+  const FINE_DT = 0.01;
+
+  /** Glide ratio and airspeed for each step after changing inputs from a settled state. */
+  function transition(from: ControlInputs, to: ControlInputs) {
+    const state = settle({ inputs: from });
+    const steps = [{ glide: polarGlide(state), airspeedMs: state.airspeedMs }];
+    for (let i = 0; i < 200; i++) {
+      state.position.set(0, 0, 0);
+      stepParagliderPhysics(state, to, SITE, DEFAULT_GLIDER, [], 0, FINE_DT, -500);
+      steps.push({ glide: polarGlide(state), airspeedMs: state.airspeedMs });
+    }
+    return steps;
+  }
+
+  it('applies the brakes to airspeed and glide while the bar is still releasing', () => {
+    const at = Math.round(0.3 / FINE_DT);
+    const braked = transition(FULL_BAR, BRAKES)[at];
+    const released = transition(FULL_BAR, HANDS_OFF)[at];
+    expect(braked.airspeedMs).toBeLessThan(released.airspeedMs - 0.3);
+    expect(braked.glide).toBeLessThan(released.glide - 1);
+  });
+
+  it.each([
+    ['bar to brakes', FULL_BAR, BRAKES],
+    ['brakes to bar', BRAKES, FULL_BAR],
+  ])('changes the glide ratio without a sudden jump from %s', (_label, from, to) => {
+    const steps = transition(from, to);
+    const jumps = steps.slice(1).map((s, i) => Math.abs(s.glide - steps[i].glide));
+    expect(Math.max(...jumps)).toBeLessThan(1);
+  });
+});
+
 describe('turning', () => {
   it('banks toward the held side and sinks faster than straight flight', () => {
     const right = settle({ inputs: TURN_RIGHT });
