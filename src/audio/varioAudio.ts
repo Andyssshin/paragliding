@@ -7,6 +7,7 @@ export class VarioAudioEngine {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private enabled = true;
+  private paused = false;
   private nextBeepTime = 0;
   private nextSinkTime = 0;
 
@@ -14,9 +15,7 @@ export class VarioAudioEngine {
     this.enabled = enable;
     if (enable) {
       this.ensureInitialized();
-      if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
-      }
+      this.syncContextState();
       if (this.windGain && this.ctx) {
         this.windGain.gain.setTargetAtTime(0.035, this.ctx.currentTime, 0.15);
       }
@@ -31,7 +30,26 @@ export class VarioAudioEngine {
   public unlock(): void {
     if (!this.enabled) return;
     this.ensureInitialized();
-    if (this.ctx && this.ctx.state === 'suspended') {
+    this.syncContextState();
+  }
+
+  /**
+   * Freezes every sound (beeps and wind) while the flight is paused. Suspending the
+   * context also stops its clock, so the beep rhythm picks up where it left off.
+   */
+  public setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    this.syncContextState();
+  }
+
+  private syncContextState(): void {
+    if (!this.ctx) return;
+    // ctx.state updates asynchronously, so don't gate on it: a quick pause/resume
+    // would otherwise see a stale state and leave the audio stuck.
+    if (this.paused) {
+      void this.ctx.suspend();
+    } else if (this.enabled) {
       void this.ctx.resume();
     }
   }
@@ -97,7 +115,7 @@ export class VarioAudioEngine {
     landed: boolean,
     ambientWindMs = 3.5
   ): void {
-    if (!this.enabled || !this.ctx || !this.windGain || !this.windFilter) {
+    if (!this.enabled || this.paused || !this.ctx || !this.windGain || !this.windFilter) {
       return;
     }
     if (this.ctx.state !== 'running') {
